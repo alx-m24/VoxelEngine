@@ -16,13 +16,6 @@ foreach(cfg IN LISTS CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${CFG} ${CMAKE_BINARY_DIR})
 endforeach()
 
-# ---------------------------------------------------------------------------
-# Dependencies (all fetched at configure time)
-#   Vulkan-Headers : vulkan.h / vulkan.hpp. The loader itself is loaded at
-#                    runtime (vulkan-1.dll / libvulkan.so.1), so nothing to link.
-#   VMA            : Vulkan Memory Allocator (header-only)
-#   GLFW, GLM      : window + math
-# ---------------------------------------------------------------------------
 include(FetchContent)
 
 set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
@@ -46,24 +39,38 @@ FetchContent_Declare(glm
     GIT_REPOSITORY https://github.com/g-truc/glm.git
     GIT_TAG        1.0.1
     GIT_SHALLOW    TRUE)
-FetchContent_MakeAvailable(vulkan_headers vma glfw glm)
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG        v1.93.1-docking
+    GIT_SHALLOW    TRUE)
 
-# ---------------------------------------------------------------------------
-# Application
-# ---------------------------------------------------------------------------
+FetchContent_MakeAvailable(vulkan_headers vma glfw glm imgui)
+
+add_library(imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/imgui_demo.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_link_libraries(imgui PUBLIC Vulkan::Headers glfw)
+target_compile_definitions(imgui PUBLIC VK_NO_PROTOTYPES PRIVATE GLFW_INCLUDE_NONE)
+
 add_executable(${PROJECT_NAME} src/main.cpp src/vma.cpp)
 
-target_link_libraries(${PROJECT_NAME} PRIVATE Vulkan::Headers glfw glm::glm)
+target_link_libraries(${PROJECT_NAME} PRIVATE Vulkan::Headers glfw glm::glm imgui)
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${vma_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/include)
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    VK_NO_PROTOTYPES                       # functions come from the dynamic dispatcher
+    VK_NO_PROTOTYPES                       
     VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1
-    VULKAN_HPP_NO_STRUCT_CONSTRUCTORS=1    # structs become aggregates -> C++20 designated initializers
+    VULKAN_HPP_NO_STRUCT_CONSTRUCTORS=1    
     VMA_STATIC_VULKAN_FUNCTIONS=0
     VMA_DYNAMIC_VULKAN_FUNCTIONS=1
     VMA_VULKAN_VERSION=1003000
-    GLM_FORCE_DEPTH_ZERO_TO_ONE            # Vulkan clip space z in [0,1]
+    GLM_FORCE_DEPTH_ZERO_TO_ONE           
     GLM_FORCE_RADIANS)
 
 if(MSVC)
@@ -74,12 +81,6 @@ else()
     set_source_files_properties(src/vma.cpp PROPERTIES COMPILE_OPTIONS -w)
 endif()
 
-# ---------------------------------------------------------------------------
-# Shader compilation: shaders/*.{vert,frag,comp,...} -> bin/shaders/<name>.spv
-# Incremental: each .spv has its own custom command that depends on its source
-# (and, with Ninja/Makefiles, on every #include'd file via a compiler depfile).
-# New shader files are picked up on the next build (CONFIGURE_DEPENDS).
-# ---------------------------------------------------------------------------
 if(DEFINED ENV{VULKAN_SDK})
     set(_sdk_hints "$ENV{VULKAN_SDK}/bin" "$ENV{VULKAN_SDK}/Bin")
 endif()

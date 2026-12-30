@@ -10,9 +10,14 @@ VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+
 #include <filesystem>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +39,11 @@ constexpr vk::Format kDepthFormat    = vk::Format::eD32Sfloat;
 struct PushConstants {      // 128 bytes = the guaranteed minimum push-constant size
     glm::mat4 mvp;
     glm::mat4 model;
+};
+
+struct Stage1PushConstants {
+    glm::vec2 frameBufferSize;
+    alignas(16) glm::vec4 color;
 };
 
 VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
@@ -105,6 +115,7 @@ private:
     vk::PipelineLayout quadLayout;
     vk::Pipeline       quadPipeline;
 
+    glm::vec4 bgColor{};
     Primitives::Cube cubeMesh{};
     Primitives::Quad quadMesh{};
 
@@ -139,6 +150,7 @@ private:
         createDepth();
         createPipeline();
         createQuadPipeline();
+        initImGui();
         cubeMesh.Upload({ .device = device, .commandPool = cmdPool, .transferQueue = queue, .allocator = allocator });
         quadMesh.Upload({ .device = device, .commandPool = cmdPool, .transferQueue = queue, .allocator = allocator });
     }
@@ -428,7 +440,7 @@ private:
         const vk::PipelineDynamicStateCreateInfo dynamic{ .dynamicStateCount = 2, .pDynamicStates = dynamicStates };
     
         // the fragment stage reads it, so the range says eFragment
-        const vk::PushConstantRange pushRange{ .stageFlags = vk::ShaderStageFlagBits::eFragment, .offset = 0, .size = sizeof(glm::vec2) };
+        const vk::PushConstantRange pushRange{ .stageFlags = vk::ShaderStageFlagBits::eFragment, .offset = 0, .size = sizeof(Stage1PushConstants) };
         quadLayout = device.createPipelineLayout({ .pushConstantRangeCount = 1, .pPushConstantRanges = &pushRange });
     
         // must match the render pass attachments, depth included, even though depth is unused here
@@ -444,6 +456,45 @@ private:
     
         device.destroyShaderModule(vert);
         device.destroyShaderModule(frag);
+    }
+
+    void initImGui() {
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+        ImGui::StyleColorsDark();
+    
+        // your swapchain is sRGB, so linearize ImGui's colours or they look washed out
+        for (ImVec4& c : ImGui::GetStyle().Colors) {
+            c.x = std::pow(c.x, 2.2f);
+            c.y = std::pow(c.y, 2.2f);
+            c.z = std::pow(c.z, 2.2f);
+        }
+    
+        ImGui_ImplGlfw_InitForVulkan(window, true);   // chains your existing GLFW callbacks
+    
+        // needed because of VK_NO_PROTOTYPES
+        VkInstance rawInstance = instance;
+        ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_3, [](const char* name, void* user) {
+            return VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(*static_cast<VkInstance*>(user), name);
+        }, &rawInstance);
+    
+        ImGui_ImplVulkan_InitInfo info{};
+        info.ApiVersion          = VK_API_VERSION_1_3;
+        info.Instance            = instance;
+        info.PhysicalDevice      = physical;
+        info.Device              = device;
+        info.QueueFamily         = queueFamily;
+        info.Queue               = queue;
+        info.DescriptorPoolSize  = 64;                // backend creates its own pool
+        info.MinImageCount       = std::max<uint32_t>(2, static_cast<uint32_t>(swapImages.size()));
+        info.ImageCount          = info.MinImageCount;
+        info.UseDynamicRendering = true;
+        // must match the pass it draws in, depth included
+        info.PipelineInfoMain.PipelineRenderingCreateInfo = vk::PipelineRenderingCreateInfo{
+            .colorAttachmentCount = 1, .pColorAttachmentFormats = &swapFormat, .depthAttachmentFormat = kDepthFormat };
+    
+        if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("ImGui_ImplVulkan_Init failed");
     }
 
     void createPipeline() {
@@ -531,18 +582,15 @@ private:
         cmd.reset();
         cmd.begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
 
-        // swapchain image: undefined -> color attachment (waits on the acquire semaphore's stage)
         transition(cmd, swapImages[imageIndex], vk::ImageAspectFlagBits::eColor,
                    vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
                    Stage::eColorAttachmentOutput, Access::eNone,
                    Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite);
-        // depth: Per-frame depth image: previous use has completed because we waited
-        //          for this frame slot's fence. Discard old contents and transition layout.
         transition(cmd, depthImages[frame], vk::ImageAspectFlagBits::eDepth,
-                   vk::ImageLayout::eUndefined, vk::ImageLayout::eDepthAttachmentOptimal,
-                   Stage::eNone, Access::eNone,
-                   Stage::eEarlyFragmentTests | Stage::eLateFragmentTests,
-                   Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite);
+           vk::ImageLayout::eUndefined, vk::ImageLayout::eDepthAttachmentOptimal,
+           Stage::eEarlyFragmentTests | Stage::eLateFragmentTests, Access::eDepthStencilAttachmentWrite,   // was: Stage::eNone, Access::eNone
+           Stage::eEarlyFragmentTests | Stage::eLateFragmentTests,
+           Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite);
 
         const vk::RenderingAttachmentInfo color{
             .imageView   = swapViews[imageIndex],
@@ -574,7 +622,8 @@ private:
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, quadPipeline);
 
             const glm::vec2 resolution{ float(extent.width), float(extent.height) };
-            cmd.pushConstants<glm::vec2>(quadLayout, vk::ShaderStageFlagBits::eFragment, 0, resolution);   // stage must match the range
+            Stage1PushConstants push { .frameBufferSize = resolution, .color = bgColor };
+            cmd.pushConstants<Stage1PushConstants>(quadLayout, vk::ShaderStageFlagBits::eFragment, 0, push );   // stage must match the range
             quadMesh.Draw(drawCtx);
             
         }
@@ -595,14 +644,30 @@ private:
 
             cubeMesh.Draw(drawCtx);
         }
+
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
         
         cmd.endRendering();
 
         transition(cmd, swapImages[imageIndex], vk::ImageAspectFlagBits::eColor,
-                   vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
-                   Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite,
-                   Stage::eNone, Access::eNone);
+           vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
+           Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite,
+           Stage::eAllCommands, Access::eNone);
+        
         cmd.end();
+    }
+
+    void buildUi() {
+        ImGui_ImplVulkan_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+    
+        ImGui::Begin("Stats");
+        ImGui::Text("%.2f ms (%.0f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
+        ImGui::ColorEdit4("Background Color", &bgColor[0]);
+        ImGui::End();
+    
+        ImGui::Render();
     }
 
     void drawFrame() {
@@ -618,6 +683,7 @@ private:
         }
         device.resetFences(inFlight[frame]);
 
+        buildUi();
         recordFrame(cmds[frame], imageIndex);
 
         const vk::SemaphoreSubmitInfo wait{ .semaphore = imageAvailable[frame],
@@ -645,9 +711,12 @@ private:
         frame = (frame + 1) % kFramesInFlight;
     }
 
-    // --------------------------------------------------------------- cleanup
     void cleanup() {
         device.waitIdle();
+
+        ImGui_ImplVulkan_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
 
         destroySwapchainResources();
         device.destroySwapchainKHR(swapchain);
