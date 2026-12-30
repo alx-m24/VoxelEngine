@@ -115,7 +115,7 @@ private:
     std::array<vk::Semaphore, kFramesInFlight>     imageAvailable;
     uint32_t                                       frame = 0;
 
-    // ------------------------------------------------------------------ init
+    // init
     void initWindow() {
         if (!glfwInit()) throw std::runtime_error("glfwInit failed");
         if (!glfwVulkanSupported()) throw std::runtime_error("GLFW: Vulkan loader not found");
@@ -572,7 +572,7 @@ private:
 
         { // Quad
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, quadPipeline);
-            // (viewport + scissor as you already set them)
+
             const glm::vec2 resolution{ float(extent.width), float(extent.height) };
             cmd.pushConstants<glm::vec2>(quadLayout, vk::ShaderStageFlagBits::eFragment, 0, resolution);   // stage must match the range
             quadMesh.Draw(drawCtx);
