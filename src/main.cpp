@@ -31,6 +31,8 @@ VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 #include "VoxelEngine/mesh/primitive/cube.hpp"
 #include "VoxelEngine/mesh/primitive/quad.hpp"
 
+#include "VoxelEngine/camera/derived/perspective.hpp"
+
 namespace VoxelEngine {
 
 constexpr uint32_t   kFramesInFlight = 2;
@@ -126,6 +128,8 @@ private:
     std::array<vk::Semaphore, kFramesInFlight>     imageAvailable;
     uint32_t                                       frame = 0;
 
+    PerspectiveCamera camera;
+
     // init
     void initWindow() {
         if (!glfwInit()) throw std::runtime_error("glfwInit failed");
@@ -151,6 +155,9 @@ private:
         createPipeline();
         createQuadPipeline();
         initImGui();
+
+        camera = PerspectiveCamera{ { 0.0f, 0.0f, 0.0f}, 90.0f, static_cast<float>(extent.width) / extent.height, 0.1f, 100.0f };
+
         cubeMesh.Upload({ .device = device, .commandPool = cmdPool, .transferQueue = queue, .allocator = allocator });
         quadMesh.Upload({ .device = device, .commandPool = cmdPool, .transferQueue = queue, .allocator = allocator });
     }
@@ -618,6 +625,15 @@ private:
 
         Context::DrawContext drawCtx = { cmd };
 
+        glm::mat4 cameraMatrix{ 1.0f };
+
+        { // Camera update
+            camera.setAspect(static_cast<float>(extent.width) / extent.height);
+            camera.RecalculateVectors();
+            camera.RecalculateCameraMatrix();
+            cameraMatrix = camera.getCameraMatrix();
+        }
+
         { // Quad
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, quadPipeline);
 
@@ -635,11 +651,7 @@ private:
             const float t = static_cast<float>(glfwGetTime());
             const glm::mat4 model = glm::rotate(glm::rotate(glm::mat4(1.0f), t * 0.9f, glm::vec3(0, 1, 0)),
                                                 t * 0.5f, glm::vec3(1, 0, 0));
-            const glm::mat4 view  = glm::lookAt(glm::vec3(0.0f, 1.2f, 3.2f), glm::vec3(0.0f), glm::vec3(0, 1, 0));
-            const glm::mat4 proj  = glm::perspective(glm::radians(60.0f),
-                                                     static_cast<float>(extent.width) / static_cast<float>(extent.height),
-                                                     0.1f, 100.0f);
-            const PushConstants push{ proj * view * model, model };
+            const PushConstants push{ cameraMatrix * model, model };
             cmd.pushConstants<PushConstants>(meshPipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, push);
 
             cubeMesh.Draw(drawCtx);
@@ -666,6 +678,32 @@ private:
         ImGui::Text("%.2f ms (%.0f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
         ImGui::ColorEdit4("Background Color", &bgColor[0]);
         ImGui::End();
+
+#ifndef NDEBUG
+        ImGui::Begin("Debug");
+
+        ImGui::BeginChild("Camera");
+
+        ImGui::DragFloat3("Pos", &camera.getPosition()[0], 0.01f);
+
+        ImGui::PushItemWidth(80.0f);
+        ImGui::DragFloat("Pitch", &camera.getPitch(), 0.5f, -89.0f, 89.0f);
+        ImGui::SameLine();
+        ImGui::DragFloat("Yaw", &camera.getYaw(), 0.5f);
+        ImGui::PopItemWidth();
+
+        ImGui::SliderFloat("FOV", &camera.getFov(), 1.0f, 180.0f);
+
+        ImGui::PushItemWidth(80.0f);
+        ImGui::DragFloat("Near", &camera.getNear(), 0.01f);
+        ImGui::SameLine();
+        ImGui::DragFloat("Far", &camera.getFar(), 0.01f);
+        ImGui::PopItemWidth();
+
+        ImGui::EndChild();
+
+        ImGui::End();
+#endif
     
         ImGui::Render();
     }

@@ -58,7 +58,8 @@ target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURC
 target_link_libraries(imgui PUBLIC Vulkan::Headers glfw)
 target_compile_definitions(imgui PUBLIC VK_NO_PROTOTYPES PRIVATE GLFW_INCLUDE_NONE)
 
-add_executable(${PROJECT_NAME} src/main.cpp src/vma.cpp)
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
+add_executable(${PROJECT_NAME} ${SOURCES})
 
 target_link_libraries(${PROJECT_NAME} PRIVATE Vulkan::Headers glfw glm::glm imgui)
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${vma_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/include)
